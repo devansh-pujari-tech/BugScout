@@ -1,0 +1,116 @@
+// Prisma schema for IssueLens
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String     @id @default(cuid())
+  email        String?    @unique
+  name         String?
+  image        String?
+  githubToken  String?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  analyses     Analysis[]
+}
+
+model Repository {
+  id              String     @id @default(cuid())
+  owner           String
+  name            String
+  fullName        String     @unique // e.g. "owner/repo"
+  description     String?
+  url             String
+  isPrivate       Boolean    @default(false)
+  starsCount      Int        @default(0)
+  forksCount      Int        @default(0)
+  openIssuesCount Int        @default(0)
+  language        String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  issues          Issue[]
+  analyses        Analysis[]
+}
+
+model Issue {
+  id             String      @id @default(cuid())
+  repositoryId   String?
+  repository     Repository? @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  number         Int
+  title          String
+  body           String?     @db.Text
+  state          String      // "open" | "closed"
+  url            String
+  author         String
+  authorAvatar   String?
+  commentsCount  Int         @default(0)
+  labelsJson     String      @default("[]") // JSON string of string labels
+  milestone      String?
+  assignee       String?
+  githubCreatedAt DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  analyses       Analysis[]
+}
+
+model Analysis {
+  id                       String          @id @default(cuid())
+  issueId                  String
+  issue                    Issue           @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  repositoryId             String?
+  repository               Repository?     @relation(fields: [repositoryId], references: [id], onDelete: SetNull)
+  userId                   String?
+  user                     User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  classification           String          // "BUG" | "PERFORMANCE" | "FEATURE" | "ENHANCEMENT"
+  classificationConfidence Int
+  priority                 String          // "HIGH" | "MEDIUM" | "LOW"
+  priorityConfidence       Int
+  
+  problemSummary           String          @db.Text
+  simpleExplanation        String          @db.Text
+  
+  rootCauseJson            String          @db.Text // JSON: { description, confidence, evidence: string[] }
+  affectedFilesJson        String          @db.Text // JSON: Array of AffectedFile
+  affectedFunctionsJson    String          @db.Text // JSON: Array of AffectedFunction
+  implementationPlanJson  String          @db.Text // JSON: Array of ImplementationStep
+  testingStrategyJson     String          @db.Text // JSON: { unitTests, integrationTests, edgeCases }
+  risksJson                String          @db.Text // JSON: { level: "HIGH"|"MEDIUM"|"LOW", items: string[] }
+  relatedIssuesJson        String          @default("[]") @db.Text // JSON: Array of RelatedIssue
+  
+  overallConfidence        Int             @default(88)
+  markdownReport           String          @db.Text
+  isDemo                   Boolean         @default(false)
+  
+  checklistItems           ChecklistItem[]
+  chatMessages             ChatMessage[]
+  
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
+}
+
+model ChecklistItem {
+  id         String   @id @default(cuid())
+  analysisId String
+  analysis   Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  text       String
+  completed  Boolean  @default(false)
+  order      Int      @default(0)
+  createdAt  DateTime @default(now())
+}
+
+model ChatMessage {
+  id         String   @id @default(cuid())
+  analysisId String
+  analysis   Analysis @relation(fields: [analysisId], references: [id], onDelete: Cascade)
+  role       String   // "user" | "assistant"
+  content    String   @db.Text
+  createdAt  DateTime @default(now())
+}
