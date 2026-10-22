@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { fetchGitHubIssue } from '@/services/github/issues';
+import { fetchGitHubIssue, GitHubIssueError } from '@/services/github/issues';
 
 export async function POST(req: NextRequest) {
   try {
@@ -12,7 +12,9 @@ export async function POST(req: NextRequest) {
 
     const issue = await fetchGitHubIssue(url || owner, repo, issueNumber);
     return NextResponse.json({ issue });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || 'Failed to fetch GitHub issue' }, { status: 500 });
+  } catch (error) {
+    const status = error instanceof GitHubIssueError ? error.status : 500;
+    const message = error instanceof Error ? error.message : 'Failed to fetch GitHub issue';
+    return NextResponse.json({ error: message }, { status });
   }
 }

@@ -9,8 +9,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const body = await req.json();
     const { message } = body;
 
-    if (!message || typeof message !== 'string') {
+    if (typeof message !== 'string' || !message.trim()) {
       return NextResponse.json({ error: 'Message content is required' }, { status: 400 });
+    }
+    if (message.length > 4000) {
+      return NextResponse.json({ error: 'Message must be 4,000 characters or fewer.' }, { status: 400 });
     }
 
     const analysis = await getAnalysisById(params.id);
@@ -19,14 +22,29 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
 
     // Record user message
-    await addChatMessage(params.id, 'user', message);
+    const userMessage = await addChatMessage(params.id, 'user', message.trim());
+    if (!userMessage) {
+      return NextResponse.json({ error: 'Analysis not found' }, { status: 404 });
+    }
 
-    // Generate AI response
-    const replyText = await processAIChatFollowUp(analysis, message);
-    const assistantMsg = await addChatMessage(params.id, 'assistant', replyText);
+    const updatedAnalysis = await getAnalysisById(params.id);
+    if (!updatedAnalysis) {
+      return NextResponse.json({ error: 'Analysis not found' }, { status: 404 });
+    }
+    const result = await processAIChatFollowUp(updatedAnalysis, message.trim());
+    const assistantMsg = await addChatMessage(params.id, 'assistant', result.content);
+    if (!assistantMsg) {
+      return NextResponse.json({ error: 'Could not save assistant response.' }, { status: 500 });
+    }
 
-    return NextResponse.json({ message: assistantMsg });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || 'Error processing chat message' }, { status: 500 });
+    return NextResponse.json({
+      userMessage,
+      message: assistantMsg,
+      aiMode: result.aiMode,
+      warning: result.warning,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Error processing chat message';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

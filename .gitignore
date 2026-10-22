@@ -31,3 +31,6 @@ next-env.d.ts
 
 # prisma
 prisma/migrations/
+
+# Local development persistence
+/.bugscout-data/

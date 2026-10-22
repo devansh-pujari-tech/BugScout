@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 export const dynamic = 'force-dynamic';
-import { fetchGitHubIssue } from '@/services/github/issues';
+import { fetchGitHubIssue, GitHubIssueError } from '@/services/github/issues';
 import { fetchGitHubRepository } from '@/services/github/repositories';
 import { analyzeIssueWithAI } from '@/services/ai/analyzer';
 import { generateIssueAnalysisMarkdown } from '@/services/markdown/generator';
@@ -21,7 +21,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { url, manualTitle, manualDescription, manualRepo, useDemoData } = body;
+    const { url, manualTitle, manualDescription, manualRepo, useDemoData, isManual } = body;
 
     let issue: GitHubIssue;
     let isDemo = false;
@@ -35,14 +35,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (url) {
-      issue = await fetchGitHubIssue(url);
-    } else if (manualTitle && manualDescription) {
+    if (isManual === true && typeof manualTitle === 'string' && typeof manualDescription === 'string') {
+      if (!manualTitle.trim() || !manualDescription.trim() ||
+          manualTitle.length > 500 || manualDescription.length > 20000) {
+        return NextResponse.json({ error: 'Manual issue title must be 1-500 characters and description 1-20,000 characters.' }, { status: 400 });
+      }
       const repoFullName = manualRepo || 'custom/repository';
-      const [owner, name] = repoFullName.split('/');
+      const [owner, name] = String(repoFullName).split('/');
+      if (!owner || !name || String(repoFullName).split('/').length !== 2 ||
+          !/^[A-Za-z0-9_.-]{1,100}$/.test(owner) || !/^[A-Za-z0-9_.-]{1,100}$/.test(name)) {
+        return NextResponse.json({ error: 'Manual repository must use owner/repo format.' }, { status: 400 });
+      }
       issue = {
         id: `manual-${Date.now()}`,
-        number: Math.floor(Math.random() * 900) + 100,
+        number: 1,
         title: manualTitle,
         body: manualDescription,
         state: 'open',
@@ -57,6 +63,8 @@ export async function POST(req: NextRequest) {
           fullName: repoFullName,
         }
       };
+    } else if (typeof url === 'string' && url) {
+      issue = await fetchGitHubIssue(url);
     } else {
       return NextResponse.json({ error: 'Valid GitHub issue URL or Manual Issue fields are required' }, { status: 400 });
     }
@@ -85,6 +93,8 @@ export async function POST(req: NextRequest) {
       risks: aiOutput.risks,
       relatedIssues: aiOutput.relatedIssues,
       overallConfidence: aiOutput.overallConfidence,
+      aiMode: aiOutput.aiMode,
+      aiWarning: aiOutput.aiWarning,
       markdownReport: '',
       isDemo,
       checklist: aiOutput.checklist.map((text, idx) => ({
@@ -108,7 +118,9 @@ export async function POST(req: NextRequest) {
     await saveAnalysis(analysisObj);
 
     return NextResponse.json({ analysis: analysisObj });
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message || 'Analysis processing failed' }, { status: 500 });
+  } catch (error) {
+    const status = error instanceof GitHubIssueError ? error.status : 500;
+    const message = error instanceof Error ? error.message : 'Analysis processing failed';
+    return NextResponse.json({ error: message }, { status });
   }
 }

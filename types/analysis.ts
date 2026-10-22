@@ -93,6 +93,8 @@ export interface IssueAnalysis {
   relatedIssues: RelatedIssue[];
   
   overallConfidence: number;
+  aiMode?: 'live' | 'fallback';
+  aiWarning?: string;
   markdownReport: string;
   isDemo?: boolean;
   

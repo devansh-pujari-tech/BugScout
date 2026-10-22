@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { ChatMessageData } from '@/types/analysis';
 import { AIMessage } from './AIMessage';
-import { Send, Bot, Sparkles, X, ChevronUp, ChevronDown } from 'lucide-react';
+import { Send, Sparkles, ChevronUp, ChevronDown, AlertCircle } from 'lucide-react';
 import { Button } from '../common/Button';
 
 interface AIChatProps {
@@ -24,6 +24,8 @@ export const AIChat: React.FC<AIChatProps> = ({ analysisId, initialMessages }) =
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const [aiWarning, setAiWarning] = useState<string | null>(null);
 
   const sendMessage = async (textToSend?: string) => {
     const query = textToSend || input.trim();
@@ -31,6 +33,7 @@ export const AIChat: React.FC<AIChatProps> = ({ analysisId, initialMessages }) =
 
     setInput('');
     setIsSending(true);
+    setChatError(null);
 
     // Optimistic user message
     const tempUserMsg: ChatMessageData = {
@@ -48,14 +51,24 @@ export const AIChat: React.FC<AIChatProps> = ({ analysisId, initialMessages }) =
         body: JSON.stringify({ message: query }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data.message) {
-          setMessages((prev) => [...prev, data.message]);
-        }
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not send your question.');
       }
-    } catch (e) {
-      console.error('Failed to send chat message:', e);
+      if (!data.message || !data.userMessage) {
+        throw new Error('The chat service returned an incomplete response.');
+      }
+      setMessages((prev) => [
+        ...prev.map(message => message.id === tempUserMsg.id ? data.userMessage : message),
+        data.message,
+      ]);
+      setAiWarning(data.aiMode === 'fallback'
+        ? data.warning || 'Live AI is unavailable. This reply uses limited saved analysis context.'
+        : null);
+    } catch (error) {
+      setMessages((prev) => prev.filter(message => message.id !== tempUserMsg.id));
+      setInput(query);
+      setChatError(error instanceof Error ? error.message : 'Could not send your question.');
     } finally {
       setIsSending(false);
     }
@@ -97,6 +110,17 @@ export const AIChat: React.FC<AIChatProps> = ({ analysisId, initialMessages }) =
               </div>
             )}
           </div>
+          {aiWarning && (
+            <p role="status" className="text-xs text-status-warning font-mono">
+              Limited fallback reply: {aiWarning}
+            </p>
+          )}
+          {chatError && (
+            <p role="alert" className="flex items-center gap-2 text-xs text-status-bug font-mono">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              {chatError}
+            </p>
+          )}
 
           {/* Suggested Question Chips */}
           <div className="pt-2 border-t border-border/60">

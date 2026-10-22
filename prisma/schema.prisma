@@ -86,6 +86,9 @@ model Analysis {
   relatedIssuesJson        String          @default("[]") @db.Text // JSON: Array of RelatedIssue
   
   overallConfidence        Int             @default(88)
+  aiMode                   String          @default("fallback")
+  aiWarning                String?         @db.Text
+  issueSnapshotJson        String?         @db.Text
   markdownReport           String          @db.Text
   isDemo                   Boolean         @default(false)
   

@@ -11,7 +11,7 @@ interface AIThinkingStateProps {
 const STEPS = [
   'Fetching GitHub issue details',
   'Understanding issue context & description',
-  'Inspecting repository structure & commit history',
+  'Inspecting relevant repository source files',
   'Finding affected files & modules',
   'Analyzing root cause hypothesis',
   'Generating step-by-step implementation plan',
@@ -86,7 +86,7 @@ export const AIThinkingState: React.FC<AIThinkingStateProps> = ({ onComplete }) 
       </div>
 
       <div className="mt-8 pt-4 border-t border-border flex items-center justify-between text-[11px] font-mono text-text-muted">
-        <span>AI Engine: Gemini 1.5 Flash</span>
+        <span>AI Engine: Gemini 3.8 Flash</span>
         <span>{Math.min(100, Math.round(((currentStepIndex + 1) / STEPS.length) * 100))}%</span>
       </div>
     </Card>

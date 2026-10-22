@@ -45,11 +45,27 @@ export const AnalysisHeader: React.FC<AnalysisHeaderProps> = ({ analysis }) => {
               Demo Analysis
             </span>
           )}
+          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase ${
+            analysis.aiMode === 'live'
+              ? 'bg-status-success/15 text-status-success'
+              : 'bg-status-warning/15 text-status-warning'
+          }`}>
+            {analysis.aiMode === 'live'
+              ? analysis.aiWarning ? 'Live AI · limited context' : 'Live AI'
+              : 'Limited fallback'}
+          </span>
         </div>
 
         <h1 className="text-xl sm:text-2xl font-bold text-text-primary tracking-tight">
           {issue.title}
         </h1>
+        {(analysis.aiMode !== 'live' || analysis.aiWarning) && (
+          <p role="status" className="mt-2 max-w-3xl text-xs text-status-warning">
+            {analysis.aiMode === 'live'
+              ? `Context note: ${analysis.aiWarning}`
+              : analysis.aiWarning || 'This report was generated without a verified live AI response. Confirm findings against the repository before implementing changes.'}
+          </p>
+        )}
       </div>
 
       <div className="flex items-center gap-2.5 flex-wrap">

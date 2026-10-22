@@ -2,195 +2,112 @@ import { GitHubIssue } from '@/types/github';
 import { AIAnalysisResponse } from '@/types/ai';
 import { buildAnalysisSystemPrompt, buildAnalysisUserPrompt } from './prompts';
 import { validateAIResponse } from './schemas';
-import { fetchRepositoryTree } from '../github/files';
+import { fetchRepositoryContext } from '../github/files';
+import { generateGeminiText } from './provider';
 
 export async function analyzeIssueWithAI(issue: GitHubIssue): Promise<AIAnalysisResponse> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  let repoPaths: string[] = [];
+  const repositoryContext = await fetchRepositoryContext(issue);
+  const warnings: string[] = [];
+  if (repositoryContext.warning) warnings.push(repositoryContext.warning);
 
   try {
-    const [owner, repo] = issue.repository.fullName.split('/');
-    if (owner && repo) {
-      repoPaths = await fetchRepositoryTree(owner, repo);
+    const output = await generateGeminiText(
+      [{ role: 'user', parts: [{ text: buildAnalysisUserPrompt(issue, repositoryContext.files) }] }],
+      { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 4096 },
+      buildAnalysisSystemPrompt()
+    );
+    const analysis = validateAIResponse(JSON.parse(output) as unknown);
+    const availableFiles = new Set(repositoryContext.files.map(file => file.path));
+    analysis.affectedFiles = analysis.affectedFiles.filter(file => availableFiles.has(file.path));
+    analysis.affectedFunctions = analysis.affectedFunctions.filter(fn => availableFiles.has(fn.file));
+    analysis.implementationPlan = analysis.implementationPlan.map(step => ({
+      ...step,
+      files: step.files.filter(path => availableFiles.has(path)),
+      functions: repositoryContext.files.some(file => step.files.includes(file.path))
+        ? step.functions
+        : [],
+    }));
+    if (availableFiles.size === 0) {
+      analysis.rootCause.description = `Issue-text hypothesis only; repository source was not verified. ${analysis.rootCause.description}`;
+      analysis.rootCause.confidence = Math.min(35, analysis.rootCause.confidence);
+      analysis.overallConfidence = Math.min(45, analysis.overallConfidence);
     }
-  } catch (e) {
-    console.warn('Repository file tree fetching skipped:', e);
+    const aiWarnings = [...warnings, ...(analysis.aiWarning ? [analysis.aiWarning] : [])];
+    return {
+      ...analysis,
+      aiMode: 'live',
+      ...(aiWarnings.length ? { aiWarning: aiWarnings.join(' ') } : {}),
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Unknown provider or response error.';
+    warnings.unshift(reason);
+    console.warn('Live Gemini analysis unavailable; returning clearly marked limited analysis:', reason);
+    return generateLimitedAnalysis(issue, warnings.join(' '));
   }
-
-  // Attempt live Gemini API if a valid GEMINI_API_KEY (starting with AIzaSy) is available
-  if (apiKey && apiKey.startsWith('AIzaSy')) {
-    try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { text: buildAnalysisSystemPrompt() },
-                { text: buildAnalysisUserPrompt(issue, repoPaths) }
-              ]
-            }
-          ],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.2,
-          }
-        })
-      });
-
-      if (response.ok) {
-        const jsonRes = await response.json();
-        const textOutput = jsonRes?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (textOutput) {
-          const parsedJSON = JSON.parse(textOutput);
-          return validateAIResponse(parsedJSON);
-        }
-      }
-    } catch (apiErr) {
-      console.warn('Gemini API call failed, using intelligent analysis generator:', apiErr);
-    }
-  }
-
-  // Smart Heuristic Generator Fallback
-  return generateHeuristicAnalysis(issue, repoPaths);
 }
 
-function generateHeuristicAnalysis(issue: GitHubIssue, repoPaths: string[]): AIAnalysisResponse {
-  const title = issue.title.toLowerCase();
-  const body = issue.body.toLowerCase();
-  const fullText = `${title} ${body}`;
+function generateLimitedAnalysis(issue: GitHubIssue, warning: string): AIAnalysisResponse {
+  const text = `${issue.title} ${issue.body}`.toLowerCase();
+  const classification: AIAnalysisResponse['classification'] =
+    /\b(slow|latency|memory|performance|throughput)\b/.test(text) ? 'PERFORMANCE'
+      : /\b(add|feature|support for|request)\b/.test(text) ? 'FEATURE'
+        : /\b(refactor|improve|cleanup|clean up)\b/.test(text) ? 'ENHANCEMENT'
+          : 'BUG';
+  const priority: AIAnalysisResponse['priority'] =
+    /\b(critical|security|crash|urgent|data loss)\b/.test(text) ? 'HIGH'
+      : /\b(minor|typo|low priority)\b/.test(text) ? 'LOW'
+        : 'MEDIUM';
 
-  let classification: 'BUG' | 'PERFORMANCE' | 'FEATURE' | 'ENHANCEMENT' = 'BUG';
-  if (fullText.includes('slow') || fullText.includes('memory') || fullText.includes('latency') || fullText.includes('performance')) {
-    classification = 'PERFORMANCE';
-  } else if (fullText.includes('add') || fullText.includes('feature') || fullText.includes('request') || fullText.includes('support for')) {
-    classification = 'FEATURE';
-  } else if (fullText.includes('refactor') || fullText.includes('clean') || fullText.includes('improve')) {
-    classification = 'ENHANCEMENT';
-  }
-
-  let priority: 'HIGH' | 'MEDIUM' | 'LOW' = 'HIGH';
-  if (fullText.includes('minor') || fullText.includes('typo') || fullText.includes('low')) {
-    priority = 'LOW';
-  } else if (fullText.includes('crash') || fullText.includes('fail') || fullText.includes('security') || fullText.includes('urgent')) {
-    priority = 'HIGH';
-  } else {
-    priority = 'MEDIUM';
-  }
-
-  const [owner, repoName] = issue.repository.fullName.split('/');
-  
-  // Extract potential module names from text or paths
-  const targetModule = fullText.includes('auth') || fullText.includes('login') ? 'auth' :
-                       fullText.includes('ui') || fullText.includes('render') ? 'ui' :
-                       fullText.includes('db') || fullText.includes('sql') ? 'database' : 'core';
-
-  const file1 = repoPaths[0] || `src/${targetModule}/index.ts`;
-  const file2 = repoPaths[1] || `src/${targetModule}/handler.ts`;
-  const file3 = repoPaths[2] || `tests/${targetModule}/regression.test.ts`;
-
-  return validateAIResponse({
+  return {
+    aiMode: 'fallback',
+    aiWarning: warning,
     classification,
-    classificationConfidence: 94,
+    classificationConfidence: 35,
     priority,
-    priorityConfidence: 89,
-    problemSummary: `The reported issue "${issue.title}" identifies an unexpected state in ${issue.repository.fullName}. Analysis indicates potential mismatch during lifecycle execution or state propagation.`,
-    simpleExplanation: `The system encounters an error during ${classification.toLowerCase()} execution because dependencies or state handlers do not complete as expected.`,
+    priorityConfidence: 25,
+    problemSummary: `The issue reports: ${issue.title}. The live AI provider could not produce a verified analysis, so this summary is based only on the submitted issue text.`,
+    simpleExplanation: 'This is a limited issue-text classification, not a verified investigation of the repository.',
     rootCause: {
-      description: `Likely root cause stems from unhandled asynchronous state transition or incomplete key validation in ${file1}.`,
-      confidence: 86,
-      evidence: [
-        `${file1} - Potential unhandled exception in async workflow`,
-        `${file2} - Missing validation check prior to state commit`
-      ]
+      description: 'The root cause could not be verified. Review the issue reproduction steps and inspect relevant repository code before implementing a fix.',
+      confidence: 10,
+      evidence: [`Issue title and description for ${issue.repository.fullName}#${issue.number}`],
     },
-    affectedFiles: [
-      {
-        path: file1,
-        impact: 'HIGH',
-        reason: 'Contains primary handler logic governing state updates.',
-        confidence: 92,
-        suggestedChanges: 'Wrap state dispatch in safety boundary and add explicit input sanitization.'
-      },
-      {
-        path: file2,
-        impact: 'MEDIUM',
-        reason: 'Downstream handler receiving mutated state payloads.',
-        confidence: 84,
-        suggestedChanges: 'Verify non-null preconditions before processing payload.'
-      },
-      {
-        path: file3,
-        impact: 'HIGH',
-        reason: 'Test suite requiring assertion coverage for issue scenario.',
-        confidence: 95,
-        suggestedChanges: 'Add test case reproducing failure state.'
-      }
-    ],
-    affectedFunctions: [
-      {
-        file: file1,
-        functionName: 'handleExecute(context)',
-        currentBehavior: 'Processes payload without validating previous transition state.',
-        potentialIssue: 'May throw unhandled runtime error if state is stale.',
-        recommendedChange: 'Add guard clause checking `context.isValid` before proceeding.'
-      }
-    ],
+    affectedFiles: [],
+    affectedFunctions: [],
     implementationPlan: [
       {
         stepNumber: 1,
-        title: `Audit ${file1} validation flow`,
-        description: 'Verify current execution pipeline and add defensive check.',
-        files: [file1],
-        functions: ['handleExecute'],
-        expectedResult: 'Prevents invalid state execution.'
+        title: 'Reproduce and investigate the issue',
+        description: 'Confirm the reported behavior, inspect the relevant source code, and identify a cause before changing code.',
+        files: [],
+        functions: [],
+        expectedResult: 'A reproducible failure and evidence-backed root cause are documented.',
       },
       {
         stepNumber: 2,
-        title: 'Update downstream event dispatcher',
-        description: `Refactor ${file2} to properly catch and surface error events.`,
-        files: [file2],
-        functions: ['onStateChange'],
-        expectedResult: 'Clean error propagation.'
+        title: 'Add a regression test',
+        description: 'Create a test that captures the reported behavior before implementing a fix.',
+        files: [],
+        functions: [],
+        expectedResult: 'The test fails for the reported behavior and can pass after a targeted fix.',
       },
-      {
-        stepNumber: 3,
-        title: 'Write automated regression tests',
-        description: `Add test assertions in ${file3} covering issue #${issue.number}.`,
-        files: [file3],
-        functions: ['testIssueRegression'],
-        expectedResult: 'All test assertions pass cleanly.'
-      }
     ],
     checklist: [
-      `Inspect implementation in ${file1}`,
-      `Add defensive validation to handleExecute()`,
-      `Update error reporting in ${file2}`,
-      `Create regression test in ${file3}`,
-      `Run full repository test suite`
+      'Reproduce the issue using the supplied steps.',
+      'Inspect relevant repository code and confirm the root cause.',
+      'Add a regression test before implementing a fix.',
+      'Run the focused tests and relevant project checks.',
     ],
     testingStrategy: {
-      unitTests: [
-        `Unit test for handleExecute() with null payload`,
-        `Unit test for state propagation in ${file1}`
-      ],
-      integrationTests: [
-        `End-to-end integration flow for #${issue.number}`
-      ],
-      edgeCases: [
-        'Concurrent state mutations',
-        'Network timeout during execution'
-      ]
+      unitTests: [],
+      integrationTests: [],
+      edgeCases: ['Use the exact reproduction steps and inputs described in the issue.'],
     },
     risks: {
       level: 'MEDIUM',
-      items: [
-        'Potential side effects on legacy components relying on un-sanitized payload inputs.'
-      ]
+      items: ['No source-code inspection or verified root-cause analysis was available.'],
     },
     relatedIssues: [],
-    overallConfidence: 90
-  });
+    overallConfidence: 15,
+  };
 }

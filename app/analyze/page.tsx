@@ -89,6 +89,7 @@ function AnalyzeContent() {
           manualTitle: issuePreview?.title,
           manualDescription: issuePreview?.body,
           manualRepo: issuePreview?.repository.fullName,
+          isManual: issuePreview?.id === 'manual-preview',
         }),
       });
 
@@ -113,7 +114,7 @@ function AnalyzeContent() {
 
       {error && (
         <ErrorState
-          title="Issue Fetch Error"
+          title="Analysis Error"
           message={error}
           onRetry={() => setError(null)}
         />

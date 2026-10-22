@@ -26,6 +26,8 @@ export interface AIAnalysisRequest {
 }
 
 export interface AIAnalysisResponse {
+  aiMode: 'live' | 'fallback';
+  aiWarning?: string;
   classification: ClassificationType;
   classificationConfidence: number;
 

@@ -1,91 +1,133 @@
 import { AIAnalysisResponse } from '@/types/ai';
 
-export function validateAIResponse(data: any): AIAnalysisResponse {
-  if (!data || typeof data !== 'object') {
-    throw new Error('Invalid AI response: Expected JSON object');
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function requiredString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Invalid AI response: ${field} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+function stringArray(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
+    throw new Error(`Invalid AI response: ${field} must be an array of strings`);
+  }
+  return value;
+}
+
+function confidence(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > 100) {
+    throw new Error(`Invalid AI response: ${field} must be a number from 1 to 100`);
+  }
+  return Math.round(value);
+}
+
+function enumValue<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid AI response: ${field} is missing`);
+  }
+  const normalized = value.toUpperCase();
+  if (!allowed.includes(normalized as T)) {
+    throw new Error(`Invalid AI response: ${field} has unsupported value`);
+  }
+  return normalized as T;
+}
+
+export function validateAIResponse(data: unknown): AIAnalysisResponse {
+  if (!isRecord(data)) {
+    throw new Error('Invalid AI response: expected a JSON object');
   }
 
-  const validClassifications = ['BUG', 'PERFORMANCE', 'FEATURE', 'ENHANCEMENT'];
-  const validPriorities = ['HIGH', 'MEDIUM', 'LOW'];
+  if (!isRecord(data.rootCause) || !isRecord(data.testingStrategy) || !isRecord(data.risks)) {
+    throw new Error('Invalid AI response: required analysis sections are missing');
+  }
+  if (!Array.isArray(data.affectedFiles) || !Array.isArray(data.affectedFunctions) ||
+      !Array.isArray(data.implementationPlan) || !Array.isArray(data.relatedIssues)) {
+    throw new Error('Invalid AI response: analysis lists are missing');
+  }
 
-  const classification = validClassifications.includes(data.classification?.toUpperCase())
-    ? data.classification.toUpperCase()
-    : 'BUG';
+  const affectedFiles = data.affectedFiles.map((item, index) => {
+    if (!isRecord(item)) throw new Error(`Invalid AI response: affectedFiles[${index}] is invalid`);
+    return {
+      path: requiredString(item.path, `affectedFiles[${index}].path`),
+      impact: enumValue(item.impact, ['HIGH', 'MEDIUM', 'LOW'] as const, `affectedFiles[${index}].impact`),
+      reason: requiredString(item.reason, `affectedFiles[${index}].reason`),
+      confidence: confidence(item.confidence, `affectedFiles[${index}].confidence`),
+      suggestedChanges: typeof item.suggestedChanges === 'string' ? item.suggestedChanges : '',
+    };
+  });
 
-  const priority = validPriorities.includes(data.priority?.toUpperCase())
-    ? data.priority.toUpperCase()
-    : 'HIGH';
+  const affectedFunctions = data.affectedFunctions.map((item, index) => {
+    if (!isRecord(item)) throw new Error(`Invalid AI response: affectedFunctions[${index}] is invalid`);
+    return {
+      file: requiredString(item.file, `affectedFunctions[${index}].file`),
+      functionName: requiredString(item.functionName, `affectedFunctions[${index}].functionName`),
+      currentBehavior: requiredString(item.currentBehavior, `affectedFunctions[${index}].currentBehavior`),
+      potentialIssue: requiredString(item.potentialIssue, `affectedFunctions[${index}].potentialIssue`),
+      recommendedChange: requiredString(item.recommendedChange, `affectedFunctions[${index}].recommendedChange`),
+    };
+  });
+
+  const implementationPlan = data.implementationPlan.map((item, index) => {
+    if (!isRecord(item)) throw new Error(`Invalid AI response: implementationPlan[${index}] is invalid`);
+    return {
+      stepNumber: typeof item.stepNumber === 'number' ? Math.max(1, Math.round(item.stepNumber)) : index + 1,
+      title: requiredString(item.title, `implementationPlan[${index}].title`),
+      description: requiredString(item.description, `implementationPlan[${index}].description`),
+      files: stringArray(item.files, `implementationPlan[${index}].files`),
+      functions: stringArray(item.functions, `implementationPlan[${index}].functions`),
+      expectedResult: requiredString(item.expectedResult, `implementationPlan[${index}].expectedResult`),
+    };
+  });
+
+  const invalidRelatedIssueCount = data.relatedIssues.filter(item => !isRecord(item)).length;
+  const relatedIssues = data.relatedIssues.filter(isRecord).map(item => {
+    const state: 'closed' | 'open' = item.state === 'closed' ? 'closed' : 'open';
+    return {
+      number: typeof item.number === 'number' ? item.number : 0,
+      title: typeof item.title === 'string' ? item.title : '',
+      url: typeof item.url === 'string' ? item.url : '',
+      state,
+      relevance: typeof item.relevance === 'string' ? item.relevance : '',
+    };
+  });
+
+  const testing = data.testingStrategy;
+  const risks = data.risks;
 
   return {
-    classification,
-    classificationConfidence: typeof data.classificationConfidence === 'number' ? Math.min(100, Math.max(1, data.classificationConfidence)) : 90,
-
-    priority,
-    priorityConfidence: typeof data.priorityConfidence === 'number' ? Math.min(100, Math.max(1, data.priorityConfidence)) : 85,
-
-    problemSummary: data.problemSummary || 'Technical investigation required for reported issue state.',
-    simpleExplanation: data.simpleExplanation || 'Plain language summary of the reported problem.',
-
+    aiMode: 'live',
+    classification: enumValue(data.classification, ['BUG', 'PERFORMANCE', 'FEATURE', 'ENHANCEMENT'] as const, 'classification'),
+    classificationConfidence: confidence(data.classificationConfidence, 'classificationConfidence'),
+    priority: enumValue(data.priority, ['HIGH', 'MEDIUM', 'LOW'] as const, 'priority'),
+    priorityConfidence: confidence(data.priorityConfidence, 'priorityConfidence'),
+    problemSummary: requiredString(data.problemSummary, 'problemSummary'),
+    simpleExplanation: requiredString(data.simpleExplanation, 'simpleExplanation'),
     rootCause: {
-      description: data.rootCause?.description || 'Likely root cause pending codebase inspection.',
-      confidence: typeof data.rootCause?.confidence === 'number' ? data.rootCause.confidence : 80,
-      evidence: Array.isArray(data.rootCause?.evidence) ? data.rootCause.evidence : [],
+      description: requiredString(data.rootCause.description, 'rootCause.description'),
+      confidence: confidence(data.rootCause.confidence, 'rootCause.confidence'),
+      evidence: stringArray(data.rootCause.evidence, 'rootCause.evidence'),
     },
-
-    affectedFiles: Array.isArray(data.affectedFiles)
-      ? data.affectedFiles.map((file: any) => ({
-          path: file.path || 'unknown/file.ts',
-          impact: validPriorities.includes(file.impact?.toUpperCase()) ? file.impact.toUpperCase() : 'HIGH',
-          reason: file.reason || 'Potentially modified in fix implementation.',
-          confidence: typeof file.confidence === 'number' ? file.confidence : 85,
-          suggestedChanges: file.suggestedChanges || '',
-        }))
-      : [],
-
-    affectedFunctions: Array.isArray(data.affectedFunctions)
-      ? data.affectedFunctions.map((fn: any) => ({
-          file: fn.file || 'unknown/file.ts',
-          functionName: fn.functionName || fn.function || 'unknown()',
-          currentBehavior: fn.currentBehavior || 'Current runtime state',
-          potentialIssue: fn.potentialIssue || 'Identified potential defect',
-          recommendedChange: fn.recommendedChange || 'Suggested refactoring',
-        }))
-      : [],
-
-    implementationPlan: Array.isArray(data.implementationPlan)
-      ? data.implementationPlan.map((step: any, index: number) => ({
-          stepNumber: step.stepNumber || index + 1,
-          title: step.title || step.step || `Step ${index + 1}`,
-          description: step.description || '',
-          files: Array.isArray(step.files) ? step.files : [],
-          functions: Array.isArray(step.functions) ? step.functions : [],
-          expectedResult: step.expectedResult || 'Step completion verification',
-        }))
-      : [],
-
-    checklist: Array.isArray(data.checklist) ? data.checklist : [],
-
+    affectedFiles,
+    affectedFunctions,
+    implementationPlan,
+    checklist: stringArray(data.checklist, 'checklist'),
     testingStrategy: {
-      unitTests: Array.isArray(data.testingStrategy?.unitTests) ? data.testingStrategy.unitTests : [],
-      integrationTests: Array.isArray(data.testingStrategy?.integrationTests) ? data.testingStrategy.integrationTests : [],
-      edgeCases: Array.isArray(data.testingStrategy?.edgeCases) ? data.testingStrategy.edgeCases : [],
+      unitTests: stringArray(testing.unitTests, 'testingStrategy.unitTests'),
+      integrationTests: stringArray(testing.integrationTests, 'testingStrategy.integrationTests'),
+      edgeCases: stringArray(testing.edgeCases, 'testingStrategy.edgeCases'),
     },
-
     risks: {
-      level: validPriorities.includes(data.risks?.level?.toUpperCase()) ? data.risks.level.toUpperCase() : 'MEDIUM',
-      items: Array.isArray(data.risks?.items) ? data.risks.items : Array.isArray(data.risks) ? data.risks : [],
+      level: enumValue(risks.level, ['HIGH', 'MEDIUM', 'LOW'] as const, 'risks.level'),
+      items: stringArray(risks.items, 'risks.items'),
     },
-
-    relatedIssues: Array.isArray(data.relatedIssues)
-      ? data.relatedIssues.map((issue: any) => ({
-          number: typeof issue.number === 'number' ? issue.number : 0,
-          title: issue.title || '',
-          url: issue.url || '',
-          state: issue.state === 'closed' ? 'closed' : 'open',
-          relevance: issue.relevance || '',
-        }))
-      : [],
-
-    overallConfidence: typeof data.overallConfidence === 'number' ? Math.min(100, Math.max(1, data.overallConfidence)) : 88,
+    relatedIssues,
+    ...(invalidRelatedIssueCount > 0
+      ? { aiWarning: `Omitted ${invalidRelatedIssueCount} malformed related-issue suggestion(s) from the AI response.` }
+      : {}),
+    overallConfidence: confidence(data.overallConfidence, 'overallConfidence'),
   };
 }

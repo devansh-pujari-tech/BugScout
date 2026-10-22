@@ -1,5 +1,9 @@
 import { IssueAnalysis, AnalysisSummary } from '@/types/analysis';
 import { GitHubIssue } from '@/types/github';
+import { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 // Sample Demo Analysis Data for out-of-the-box demo evaluation
 const DEMO_ANALYSIS_142: IssueAnalysis = {
@@ -287,19 +291,183 @@ const DEMO_ANALYSIS_28410: IssueAnalysis = {
   createdAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
 };
 
-// Global Memory Store Singleton across Next.js HMR reloads
-const globalForStorage = globalThis as unknown as { __bugscout_memoryStore?: Map<string, IssueAnalysis> };
-const memoryStore = globalForStorage.__bugscout_memoryStore || new Map<string, IssueAnalysis>();
+const demoStore = new Map<string, IssueAnalysis>([
+  [DEMO_ANALYSIS_142.id, DEMO_ANALYSIS_142],
+  [DEMO_ANALYSIS_28410.id, DEMO_ANALYSIS_28410],
+]);
 
-if (!globalForStorage.__bugscout_memoryStore) {
-  memoryStore.set(DEMO_ANALYSIS_142.id, DEMO_ANALYSIS_142);
-  memoryStore.set(DEMO_ANALYSIS_28410.id, DEMO_ANALYSIS_28410);
-  globalForStorage.__bugscout_memoryStore = memoryStore;
+type StorageBackend = 'database' | 'local-file';
+interface StorageState {
+  modePromise?: Promise<StorageBackend>;
+  localQueue: Promise<void>;
 }
 
-export async function getAllAnalyses(): Promise<AnalysisSummary[]> {
-  const analyses = Array.from(memoryStore.values());
-  return analyses.map(item => ({
+const globalForStorage = globalThis as unknown as { __bugscoutStorageState?: StorageState };
+const storageState = globalForStorage.__bugscoutStorageState || { localQueue: Promise.resolve() };
+globalForStorage.__bugscoutStorageState = storageState;
+const localFilePath = join(process.cwd(), '.bugscout-data', 'analyses.json');
+
+async function getStorageBackend(): Promise<StorageBackend> {
+  if (!storageState.modePromise) {
+    storageState.modePromise = (async () => {
+      if (process.env.NODE_ENV !== 'development') return 'database';
+      try {
+        await prisma.repository.count();
+        await prisma.analysis.findFirst({ select: { aiMode: true, issueSnapshotJson: true } });
+        return 'database';
+      } catch {
+        console.warn('PostgreSQL is unavailable or needs a schema update; using persistent local development storage.');
+        return 'local-file';
+      }
+    })();
+  }
+  return storageState.modePromise;
+}
+
+async function readLocalAnalyses(): Promise<IssueAnalysis[]> {
+  try {
+    const contents = await readFile(localFilePath, 'utf8');
+    const parsed: unknown = JSON.parse(contents);
+    if (!Array.isArray(parsed)) throw new Error('Local analysis store must contain a JSON array.');
+    return parsed as IssueAnalysis[];
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return Array.from(demoStore.values());
+    }
+    throw new Error('Could not read local analysis storage.');
+  }
+}
+
+function withLocalAnalyses<T>(
+  operation: (analyses: IssueAnalysis[]) => T | Promise<T>,
+  persist = false
+): Promise<T> {
+  const currentOperation = storageState.localQueue.then(async () => {
+    const analyses = await readLocalAnalyses();
+    const result = await operation(analyses);
+    if (persist) {
+      await mkdir(dirname(localFilePath), { recursive: true });
+      await writeFile(localFilePath, JSON.stringify(analyses), { encoding: 'utf8', mode: 0o600 });
+    }
+    return result;
+  });
+  storageState.localQueue = currentOperation.then(() => undefined, () => undefined);
+  return currentOperation;
+}
+
+export async function getStorageStatus(): Promise<{
+  backend: StorageBackend;
+  database: 'connected' | 'unavailable';
+  schema: 'ready' | 'needs-update' | 'unknown';
+}> {
+  const backend = await getStorageBackend();
+  if (backend === 'local-file') {
+    return { backend, database: 'unavailable', schema: 'unknown' };
+  }
+  try {
+    await prisma.repository.count();
+    await prisma.analysis.findFirst({ select: { aiMode: true, issueSnapshotJson: true } });
+    return { backend, database: 'connected', schema: 'ready' };
+  } catch {
+    return { backend, database: 'unavailable', schema: 'needs-update' };
+  }
+}
+
+const analysisInclude = {
+  issue: { include: { repository: true } },
+  repository: true,
+  checklistItems: { orderBy: { order: 'asc' as const } },
+  chatMessages: { orderBy: { createdAt: 'asc' as const } },
+} as const;
+
+type StoredAnalysis = Prisma.AnalysisGetPayload<{ include: typeof analysisInclude }>;
+
+function parseJson<T>(value: string): T {
+  return JSON.parse(value) as T;
+}
+
+function toIssueAnalysis(record: StoredAnalysis): IssueAnalysis {
+  const snapshot = record.issueSnapshotJson
+    ? parseJson<{ issue: GitHubIssue; repository?: IssueAnalysis['repository'] }>(record.issueSnapshotJson)
+    : null;
+  const repository = snapshot?.repository || (record.repository ? {
+    id: record.repository.id,
+    owner: record.repository.owner,
+    name: record.repository.name,
+    fullName: record.repository.fullName,
+    description: record.repository.description || undefined,
+    url: record.repository.url,
+    isPrivate: record.repository.isPrivate,
+    starsCount: record.repository.starsCount,
+    forksCount: record.repository.forksCount,
+    openIssuesCount: record.repository.openIssuesCount,
+    language: record.repository.language || undefined,
+  } : undefined);
+  const issue: GitHubIssue = snapshot?.issue || {
+    id: `issue-${record.issue.id}`,
+    number: record.issue.number,
+    title: record.issue.title,
+    body: record.issue.body || '',
+    state: record.issue.state === 'closed' ? 'closed' : 'open',
+    url: record.issue.url,
+    author: {
+      login: record.issue.author,
+      avatarUrl: record.issue.authorAvatar || undefined,
+    },
+    commentsCount: record.issue.commentsCount,
+    labels: parseJson<string[]>(record.issue.labelsJson),
+    milestone: record.issue.milestone,
+    assignee: record.issue.assignee,
+    createdAt: (record.issue.githubCreatedAt || record.issue.createdAt).toISOString(),
+    repository: {
+      owner: record.repository?.owner || 'unknown',
+      name: record.repository?.name || 'unknown',
+      fullName: record.repository?.fullName || 'unknown/unknown',
+    },
+  };
+
+  return {
+    id: record.id,
+    issueId: snapshot?.issue.id || record.issueId,
+    issue,
+    repository,
+    classification: record.classification as IssueAnalysis['classification'],
+    classificationConfidence: record.classificationConfidence,
+    priority: record.priority as IssueAnalysis['priority'],
+    priorityConfidence: record.priorityConfidence,
+    problemSummary: record.problemSummary,
+    simpleExplanation: record.simpleExplanation,
+    rootCause: parseJson<IssueAnalysis['rootCause']>(record.rootCauseJson),
+    affectedFiles: parseJson<IssueAnalysis['affectedFiles']>(record.affectedFilesJson),
+    affectedFunctions: parseJson<IssueAnalysis['affectedFunctions']>(record.affectedFunctionsJson),
+    implementationPlan: parseJson<IssueAnalysis['implementationPlan']>(record.implementationPlanJson),
+    testingStrategy: parseJson<IssueAnalysis['testingStrategy']>(record.testingStrategyJson),
+    risks: parseJson<IssueAnalysis['risks']>(record.risksJson),
+    relatedIssues: parseJson<IssueAnalysis['relatedIssues']>(record.relatedIssuesJson),
+    overallConfidence: record.overallConfidence,
+    aiMode: record.aiMode === 'live' ? 'live' : 'fallback',
+    aiWarning: record.aiWarning || undefined,
+    markdownReport: record.markdownReport,
+    isDemo: record.isDemo,
+    checklist: record.checklistItems.map(item => ({
+      id: item.id,
+      text: item.text,
+      completed: item.completed,
+      order: item.order,
+    })),
+    chatMessages: record.chatMessages.map(message => ({
+      id: message.id,
+      role: message.role === 'user' ? 'user' : 'assistant',
+      content: message.content,
+      createdAt: message.createdAt.toISOString(),
+    })),
+    createdAt: record.createdAt.toISOString(),
+    updatedAt: record.updatedAt.toISOString(),
+  };
+}
+
+function toSummary(item: IssueAnalysis): AnalysisSummary {
+  return {
     id: item.id,
     issueNumber: item.issue.number,
     issueTitle: item.issue.title,
@@ -309,78 +477,218 @@ export async function getAllAnalyses(): Promise<AnalysisSummary[]> {
     overallConfidence: item.overallConfidence,
     createdAt: item.createdAt,
     isDemo: item.isDemo,
-  })).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  };
+}
+
+export async function getAllAnalyses(): Promise<AnalysisSummary[]> {
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => analyses
+      .map(toSummary)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
+  }
+  const records = await prisma.analysis.findMany({ include: analysisInclude, orderBy: { createdAt: 'desc' } });
+  const summaries = records.map(record => toSummary(toIssueAnalysis(record)));
+  const storedIds = new Set(summaries.map(item => item.id));
+  for (const demo of Array.from(demoStore.values())) {
+    if (!storedIds.has(demo.id)) summaries.push(toSummary(demo));
+  }
+  return summaries.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 export async function getAnalysisById(id: string): Promise<IssueAnalysis | null> {
-  const item = memoryStore.get(id);
-  if (item) return item;
-  
-  // Also support looking up by issue url hash or index
-  for (const analysis of Array.from(memoryStore.values())) {
-    if (analysis.issue.url.includes(id) || analysis.issue.id === id) {
-      return analysis;
-    }
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => analyses.find(analysis => analysis.id === id) || null);
   }
-
-  // Fallback recovery: If ID is a dynamic analysis format (e.g. analysis-1788841793406-eiacc), auto-restore
-  if (id.startsWith('analysis-')) {
-    const recoveredAnalysis: IssueAnalysis = {
-      ...DEMO_ANALYSIS_142,
-      id,
-      issueId: `issue-${id}`,
-      issue: {
-        ...DEMO_ANALYSIS_142.issue,
-        id: `issue-${id}`,
-        number: 142,
-        title: `Recovered Issue Analysis (${id.slice(-7)})`,
-      },
-      createdAt: new Date().toISOString(),
-    };
-    memoryStore.set(id, recoveredAnalysis);
-    return recoveredAnalysis;
-  }
-
-  return null;
+  const demo = demoStore.get(id);
+  if (demo) return demo;
+  const record = await prisma.analysis.findUnique({ where: { id }, include: analysisInclude });
+  return record ? toIssueAnalysis(record) : null;
 }
 
 export async function saveAnalysis(analysis: IssueAnalysis): Promise<IssueAnalysis> {
-  memoryStore.set(analysis.id, analysis);
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => {
+      const existingIndex = analyses.findIndex(item => item.id === analysis.id);
+      if (existingIndex >= 0) analyses[existingIndex] = analysis;
+      else analyses.push(analysis);
+      return analysis;
+    }, true);
+  }
+  const repository = analysis.repository;
+  if (!repository) throw new Error('Cannot persist analysis without repository metadata.');
+
+  await prisma.$transaction(async transaction => {
+    const storedRepository = await transaction.repository.upsert({
+      where: { fullName: repository.fullName },
+      create: {
+        owner: repository.owner,
+        name: repository.name,
+        fullName: repository.fullName,
+        description: repository.description || null,
+        url: repository.url,
+        isPrivate: repository.isPrivate,
+        starsCount: repository.starsCount,
+        forksCount: repository.forksCount,
+        openIssuesCount: repository.openIssuesCount,
+        language: repository.language || null,
+      },
+      update: {
+        description: repository.description || null,
+        url: repository.url,
+        isPrivate: repository.isPrivate,
+        starsCount: repository.starsCount,
+        forksCount: repository.forksCount,
+        openIssuesCount: repository.openIssuesCount,
+        language: repository.language || null,
+      },
+    });
+
+    const issueRecord = await transaction.issue.findFirst({
+      where: { repositoryId: storedRepository.id, number: analysis.issue.number },
+      orderBy: { createdAt: 'desc' },
+    });
+    const issueData = {
+      repositoryId: storedRepository.id,
+      number: analysis.issue.number,
+      title: analysis.issue.title,
+      body: analysis.issue.body,
+      state: analysis.issue.state,
+      url: analysis.issue.url,
+      author: analysis.issue.author.login,
+      authorAvatar: analysis.issue.author.avatarUrl || null,
+      commentsCount: analysis.issue.commentsCount,
+      labelsJson: JSON.stringify(analysis.issue.labels),
+      milestone: analysis.issue.milestone || null,
+      assignee: analysis.issue.assignee || null,
+      githubCreatedAt: new Date(analysis.issue.createdAt),
+    };
+    const storedIssue = issueRecord
+      ? await transaction.issue.update({ where: { id: issueRecord.id }, data: issueData })
+      : await transaction.issue.create({ data: issueData });
+
+    await transaction.analysis.create({
+      data: {
+        id: analysis.id,
+        issueId: storedIssue.id,
+        repositoryId: storedRepository.id,
+        classification: analysis.classification,
+        classificationConfidence: analysis.classificationConfidence,
+        priority: analysis.priority,
+        priorityConfidence: analysis.priorityConfidence,
+        problemSummary: analysis.problemSummary,
+        simpleExplanation: analysis.simpleExplanation,
+        rootCauseJson: JSON.stringify(analysis.rootCause),
+        affectedFilesJson: JSON.stringify(analysis.affectedFiles),
+        affectedFunctionsJson: JSON.stringify(analysis.affectedFunctions),
+        implementationPlanJson: JSON.stringify(analysis.implementationPlan),
+        testingStrategyJson: JSON.stringify(analysis.testingStrategy),
+        risksJson: JSON.stringify(analysis.risks),
+        relatedIssuesJson: JSON.stringify(analysis.relatedIssues),
+        overallConfidence: analysis.overallConfidence,
+        aiMode: analysis.aiMode || 'fallback',
+        aiWarning: analysis.aiWarning || null,
+        issueSnapshotJson: JSON.stringify({ issue: analysis.issue, repository }),
+        markdownReport: analysis.markdownReport,
+        isDemo: analysis.isDemo || false,
+        checklistItems: {
+          create: analysis.checklist.map(item => ({
+            id: item.id,
+            text: item.text,
+            completed: item.completed,
+            order: item.order,
+          })),
+        },
+        chatMessages: {
+          create: analysis.chatMessages.map(message => ({
+            id: message.id,
+            role: message.role,
+            content: message.content,
+            createdAt: new Date(message.createdAt),
+          })),
+        },
+      },
+    });
+  });
   return analysis;
 }
 
 export async function updateChecklistItem(analysisId: string, itemNumberOrId: string, completed: boolean): Promise<boolean> {
-  const analysis = memoryStore.get(analysisId);
-  if (!analysis) return false;
-  
-  const item = analysis.checklist.find(i => i.id === itemNumberOrId);
-  if (item) {
-    item.completed = completed;
-    return true;
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => {
+      const analysis = analyses.find(item => item.id === analysisId);
+      const checklistItem = analysis?.checklist.find(item => item.id === itemNumberOrId);
+      if (!checklistItem) return false;
+      checklistItem.completed = completed;
+      return true;
+    }, true);
   }
-  return false;
+  const updated = await prisma.checklistItem.updateMany({
+    where: { id: itemNumberOrId, analysisId },
+    data: { completed },
+  });
+  if (updated.count > 0) return true;
+  const demo = demoStore.get(analysisId);
+  const item = demo?.checklist.find(checklistItem => checklistItem.id === itemNumberOrId);
+  if (!item) return false;
+  item.completed = completed;
+  return true;
 }
 
 export async function addChatMessage(analysisId: string, role: 'user' | 'assistant', content: string) {
-  const analysis = memoryStore.get(analysisId);
-  if (!analysis) return null;
-  
-  const msg = {
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => {
+      const analysis = analyses.find(item => item.id === analysisId);
+      if (!analysis) return null;
+      const message = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        role,
+        content,
+        createdAt: new Date().toISOString(),
+      };
+      analysis.chatMessages.push(message);
+      return message;
+    }, true);
+  }
+  const analysis = await prisma.analysis.findUnique({ where: { id: analysisId }, select: { id: true } });
+  if (analysis) {
+    const message = await prisma.chatMessage.create({
+      data: { analysisId, role, content },
+    });
+    return { id: message.id, role, content, createdAt: message.createdAt.toISOString() };
+  }
+
+  const demo = demoStore.get(analysisId);
+  if (!demo) return null;
+  const message = {
     id: `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
     role,
     content,
     createdAt: new Date().toISOString(),
   };
-  analysis.chatMessages.push(msg);
-  return msg;
+  demo.chatMessages.push(message);
+  return message;
 }
 
 export async function deleteAnalysis(id: string): Promise<boolean> {
-  return memoryStore.delete(id);
+  if (await getStorageBackend() === 'local-file') {
+    return withLocalAnalyses(analyses => {
+      const index = analyses.findIndex(item => item.id === id);
+      if (index < 0) return false;
+      analyses.splice(index, 1);
+      return true;
+    }, true);
+  }
+  const deleted = await prisma.analysis.deleteMany({ where: { id } });
+  if (deleted.count > 0) return true;
+  return demoStore.delete(id);
 }
 
 export async function getConnectedRepositories() {
-  const analyses = Array.from(memoryStore.values());
+  const analyses = (await getStorageBackend()) === 'local-file'
+    ? await withLocalAnalyses(items => items)
+    : await prisma.analysis.findMany({
+      include: analysisInclude,
+    }).then(records => records.map(toIssueAnalysis));
   const repoMap = new Map<string, {
     fullName: string;
     owner: string;
@@ -392,19 +700,21 @@ export async function getConnectedRepositories() {
   }>();
 
   for (const item of analyses) {
-    const key = item.issue.repository.fullName;
+    const repository = item.repository;
+    if (!repository) continue;
+    const key = repository.fullName;
     const existing = repoMap.get(key);
     if (existing) {
       existing.analyzedCount += 1;
     } else {
       repoMap.set(key, {
         fullName: key,
-        owner: item.issue.repository.owner,
-        name: item.issue.repository.name,
-        starsCount: item.repository?.starsCount || 1200,
-        openIssuesCount: item.repository?.openIssuesCount || 14,
+        owner: repository.owner,
+        name: repository.name,
+        starsCount: repository.starsCount,
+        openIssuesCount: repository.openIssuesCount,
         analyzedCount: 1,
-        language: item.repository?.language || 'TypeScript',
+        language: repository.language || 'Unknown',
       });
     }
   }
