@@ -15,6 +15,8 @@ model User {
   email        String?    @unique
   name         String?
   image        String?
+  passwordHash String?
+  role         String     @default("developer")
   githubToken  String?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt

@@ -6,30 +6,65 @@ export interface UserProfile {
   role: 'developer' | 'lead' | 'admin';
 }
 
-const DEFAULT_DEMO_USER: UserProfile = {
-  id: 'usr-1',
-  name: 'Devansh Principal',
-  email: 'dev@issuelens.ai',
-  avatarUrl: 'https://avatars.githubusercontent.com/u/101234?v=4',
-  role: 'lead',
-};
+const STORAGE_KEY = 'issuelens_user';
+export const AUTH_CHANGE_EVENT = 'bugscout-auth-changed';
 
 export function getCurrentUser(): UserProfile | null {
-  if (typeof window === 'undefined') return DEFAULT_DEMO_USER;
-  const stored = localStorage.getItem('issuelens_user');
-  if (!stored) return DEFAULT_DEMO_USER;
+  if (typeof window === 'undefined') return null;
+  const stored = localStorage.getItem(STORAGE_KEY);
+  if (!stored) return null;
   try {
-    return JSON.parse(stored);
-  } catch (e) {
-    return DEFAULT_DEMO_USER;
+    const parsed = JSON.parse(stored) as UserProfile;
+    if (!parsed || typeof parsed.id !== 'string' || typeof parsed.email !== 'string') {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
   }
 }
 
 export function setCurrentUser(user: UserProfile | null) {
   if (typeof window === 'undefined') return;
   if (user) {
-    localStorage.setItem('issuelens_user', JSON.stringify(user));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(user));
   } else {
-    localStorage.removeItem('issuelens_user');
+    localStorage.removeItem(STORAGE_KEY);
+  }
+  window.dispatchEvent(new Event(AUTH_CHANGE_EVENT));
+}
+
+export async function fetchCurrentUser(): Promise<UserProfile | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const res = await fetch('/api/auth/me', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      setCurrentUser(null);
+      return null;
+    }
+    const data = await res.json();
+    if (data?.user) {
+      setCurrentUser(data.user);
+      return data.user as UserProfile;
+    }
+    setCurrentUser(null);
+    return null;
+  } catch {
+    return getCurrentUser();
+  }
+}
+
+export async function logoutUser(): Promise<void> {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+  } finally {
+    setCurrentUser(null);
   }
 }

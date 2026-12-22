@@ -9,7 +9,14 @@ import {
   Zap, Code2, Cpu, Check
 } from 'lucide-react';
 import { Button } from '@/components/common/Button';
-import { getCurrentUser, setCurrentUser, UserProfile } from '@/services/auth';
+import {
+  fetchCurrentUser,
+  getCurrentUser,
+  logoutUser,
+  setCurrentUser,
+  UserProfile,
+} from '@/services/auth';
+import { getSafeRedirectPath } from '@/lib/session';
 
 const DEMO_PRESETS = [
   {
@@ -53,11 +60,41 @@ export default function LoginPage() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const user = getCurrentUser();
-    if (user) {
-      setSessionUser(user);
+    let active = true;
+    const params = new URLSearchParams(window.location.search);
+    const oauthError = params.get('error') || params.get('oauth_error');
+    if (oauthError) {
+      setError(
+        oauthError === 'access_denied' || oauthError === 'cancelled'
+          ? 'OAuth authentication was cancelled.'
+          : oauthError
+      );
     }
-  }, []);
+
+    const cached = getCurrentUser();
+    if (cached) {
+      setSessionUser(cached);
+    }
+
+    fetchCurrentUser().then((verifiedUser) => {
+      if (!active) return;
+      setSessionUser(verifiedUser);
+      if (verifiedUser) {
+        const target = getSafeRedirectPath(params.get('redirect'), '/dashboard');
+        router.replace(target);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [router]);
+
+  const getRedirectTarget = () => {
+    if (typeof window === 'undefined') return '/dashboard';
+    const params = new URLSearchParams(window.location.search);
+    return getSafeRedirectPath(params.get('redirect'), '/dashboard');
+  };
 
   const handleApplyPreset = (preset: typeof DEMO_PRESETS[0]) => {
     setEmail(preset.email);
@@ -69,17 +106,51 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
+
+    const trimmedEmail = email.trim();
+    const trimmedName = name.trim();
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (mode === 'register') {
+      if (trimmedName.length < 2) {
+        setError('Full name must be at least 2 characters.');
+        return;
+      }
+      if (!emailPattern.test(trimmedEmail)) {
+        setError('Please enter a valid email address.');
+        return;
+      }
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters.');
+        return;
+      }
+    } else {
+      if (!trimmedEmail || !password) {
+        setError('Email and password are required.');
+        return;
+      }
+      if (!emailPattern.test(trimmedEmail)) {
+        setError('Please enter a valid email address.');
+        return;
+      }
+    }
+
     setIsLoading(true);
     setError(null);
     setSuccessMsg(null);
 
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const payload = mode === 'login' ? { email, password } : { name, email, password };
+      const payload =
+        mode === 'login'
+          ? { email: trimmedEmail, password, rememberMe }
+          : { name: trimmedName, email: trimmedEmail, password };
 
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify(payload),
       });
 
@@ -92,10 +163,16 @@ export default function LoginPage() {
       if (data.user) {
         setCurrentUser(data.user);
         setSessionUser(data.user);
-        setSuccessMsg(mode === 'login' ? 'Authentication successful! Redirecting to dashboard...' : 'Account created successfully! Redirecting...');
+        setSuccessMsg(
+          mode === 'login'
+            ? 'Authentication successful! Redirecting to dashboard...'
+            : 'Account created successfully! Redirecting...'
+        );
+        const target = getRedirectTarget();
         setTimeout(() => {
-          router.push('/dashboard');
-        }, 800);
+          router.replace(target);
+          router.refresh();
+        }, 600);
       }
     } catch (err: any) {
       setError(err.message || 'An error occurred during authentication');
@@ -105,57 +182,73 @@ export default function LoginPage() {
   };
 
   const handleGitHubOAuth = async () => {
+    if (isLoading) return;
     setIsLoading(true);
     setError(null);
+    setSuccessMsg(null);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: 'github' }),
+        credentials: 'same-origin',
+        body: JSON.stringify({ provider: 'github', rememberMe }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'GitHub authentication failed');
+      }
       if (data.user) {
         setCurrentUser(data.user);
         setSessionUser(data.user);
         setSuccessMsg('GitHub authentication verified! Redirecting to dashboard...');
+        const target = getRedirectTarget();
         setTimeout(() => {
-          router.push('/dashboard');
-        }, 800);
+          router.replace(target);
+          router.refresh();
+        }, 600);
       }
     } catch (e: any) {
-      setError('GitHub authentication failed');
+      setError(e?.message || 'GitHub authentication failed');
     } finally {
       setIsLoading(false);
     }
   };
 
   const handleGoogleOAuth = async () => {
+    if (isLoading) return;
     setIsLoading(true);
     setError(null);
+    setSuccessMsg(null);
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider: 'google' }),
+        credentials: 'same-origin',
+        body: JSON.stringify({ provider: 'google', rememberMe }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Google authentication failed');
+      }
       if (data.user) {
         setCurrentUser(data.user);
         setSessionUser(data.user);
         setSuccessMsg('Google Workspace authentication verified! Redirecting to dashboard...');
+        const target = getRedirectTarget();
         setTimeout(() => {
-          router.push('/dashboard');
-        }, 800);
+          router.replace(target);
+          router.refresh();
+        }, 600);
       }
     } catch (e: any) {
-      setError('Google authentication failed');
+      setError(e?.message || 'Google authentication failed');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleSignOut = () => {
-    setCurrentUser(null);
+  const handleSignOut = async () => {
+    await logoutUser();
     setSessionUser(null);
     setSuccessMsg('Signed out successfully.');
     setTimeout(() => setSuccessMsg(null), 2500);
@@ -272,7 +365,7 @@ export default function LoginPage() {
         <div className="bg-background-secondary border border-border p-1 rounded-xl flex">
           <button
             type="button"
-            onClick={() => { setMode('login'); setError(null); }}
+            onClick={() => { setMode('login'); setError(null); setSuccessMsg(null); }}
             className={`flex-1 py-2 text-xs font-mono font-medium rounded-lg transition-all ${
               mode === 'login'
                 ? 'bg-card text-accent-lime font-bold shadow-sm border border-accent-lime/30'
@@ -283,7 +376,7 @@ export default function LoginPage() {
           </button>
           <button
             type="button"
-            onClick={() => { setMode('register'); setError(null); }}
+            onClick={() => { setMode('register'); setError(null); setSuccessMsg(null); }}
             className={`flex-1 py-2 text-xs font-mono font-medium rounded-lg transition-all ${
               mode === 'register'
                 ? 'bg-card text-accent-lime font-bold shadow-sm border border-accent-lime/30'
@@ -399,7 +492,15 @@ export default function LoginPage() {
                   Password
                 </label>
                 {mode === 'login' && (
-                  <a href="#" className="text-[10px] text-accent-lime hover:underline">
+                  <a
+                    href="#"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setError(null);
+                      setSuccessMsg('Password recovery is not configured for local accounts. Please use a demo preset or contact your administrator.');
+                    }}
+                    className="text-[10px] text-accent-lime hover:underline"
+                  >
                     Forgot password?
                   </a>
                 )}

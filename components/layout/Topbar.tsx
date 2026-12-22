@@ -2,19 +2,29 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { Search, Plus, Menu, Github, Settings, User as UserIcon } from 'lucide-react';
 import { Button } from '../common/Button';
-import { getCurrentUser, UserProfile } from '@/services/auth';
+import { AUTH_CHANGE_EVENT, fetchCurrentUser, getCurrentUser, UserProfile } from '@/services/auth';
 
 export const Topbar: React.FC<{ onMenuToggle?: () => void }> = ({ onMenuToggle }) => {
   const router = useRouter();
+  const pathname = usePathname();
   const [urlInput, setUrlInput] = useState('');
   const [user, setUser] = useState<UserProfile | null>(null);
 
   useEffect(() => {
     setUser(getCurrentUser());
-  }, []);
+    fetchCurrentUser().then((verified) => setUser(verified));
+
+    const handleAuthChange = () => setUser(getCurrentUser());
+    window.addEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
+    window.addEventListener('storage', handleAuthChange);
+    return () => {
+      window.removeEventListener(AUTH_CHANGE_EVENT, handleAuthChange);
+      window.removeEventListener('storage', handleAuthChange);
+    };
+  }, [pathname]);
 
   const handleQuickSearch = (e: React.FormEvent) => {
     e.preventDefault();
