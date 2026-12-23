@@ -85,8 +85,7 @@ export const AIThinkingState: React.FC<AIThinkingStateProps> = ({ onComplete }) 
         })}
       </div>
 
-      <div className="mt-8 pt-4 border-t border-border flex items-center justify-between text-[11px] font-mono text-text-muted">
-        <span>AI Engine: Gemini 3.8 Flash</span>
+      <div className="mt-8 pt-4 border-t border-border flex items-center justify-end text-[11px] font-mono text-text-muted">
         <span>{Math.min(100, Math.round(((currentStepIndex + 1) / STEPS.length) * 100))}%</span>
       </div>
     </Card>

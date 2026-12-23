@@ -3,7 +3,19 @@ import { AIAnalysisResponse } from '@/types/ai';
 import { buildAnalysisSystemPrompt, buildAnalysisUserPrompt } from './prompts';
 import { validateAIResponse } from './schemas';
 import { fetchRepositoryContext } from '../github/files';
-import { generateGeminiText } from './provider';
+import { generateAIText } from './provider';
+
+function extractJsonObject(raw: string): string {
+  const trimmed = raw.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fencedMatch?.[1]) return fencedMatch[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed;
+}
 
 export async function analyzeIssueWithAI(issue: GitHubIssue): Promise<AIAnalysisResponse> {
   const repositoryContext = await fetchRepositoryContext(issue);
@@ -11,12 +23,12 @@ export async function analyzeIssueWithAI(issue: GitHubIssue): Promise<AIAnalysis
   if (repositoryContext.warning) warnings.push(repositoryContext.warning);
 
   try {
-    const output = await generateGeminiText(
+    const output = await generateAIText(
       [{ role: 'user', parts: [{ text: buildAnalysisUserPrompt(issue, repositoryContext.files) }] }],
       { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 4096 },
       buildAnalysisSystemPrompt()
     );
-    const analysis = validateAIResponse(JSON.parse(output) as unknown);
+    const analysis = validateAIResponse(JSON.parse(extractJsonObject(output)) as unknown);
     const availableFiles = new Set(repositoryContext.files.map(file => file.path));
     analysis.affectedFiles = analysis.affectedFiles.filter(file => availableFiles.has(file.path));
     analysis.affectedFunctions = analysis.affectedFunctions.filter(fn => availableFiles.has(fn.file));
@@ -41,7 +53,7 @@ export async function analyzeIssueWithAI(issue: GitHubIssue): Promise<AIAnalysis
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Unknown provider or response error.';
     warnings.unshift(reason);
-    console.warn('Live Gemini analysis unavailable; returning clearly marked limited analysis:', reason);
+    console.warn('Live AI analysis unavailable; returning clearly marked limited analysis:', reason);
     return generateLimitedAnalysis(issue, warnings.join(' '));
   }
 }

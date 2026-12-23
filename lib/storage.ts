@@ -517,7 +517,8 @@ export async function saveAnalysis(analysis: IssueAnalysis): Promise<IssueAnalys
   const repository = analysis.repository;
   if (!repository) throw new Error('Cannot persist analysis without repository metadata.');
 
-  await prisma.$transaction(async transaction => {
+  const runSaveTransaction = () =>
+    prisma.$transaction(async transaction => {
     const storedRepository = await transaction.repository.upsert({
       where: { fullName: repository.fullName },
       create: {
@@ -608,7 +609,17 @@ export async function saveAnalysis(analysis: IssueAnalysis): Promise<IssueAnalys
         },
       },
     });
-  });
+  }, { maxWait: 15000, timeout: 30000 });
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await runSaveTransaction();
+      break;
+    } catch (error) {
+      if (attempt === 1) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
   return analysis;
 }
 

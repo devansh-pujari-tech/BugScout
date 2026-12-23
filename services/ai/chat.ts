@@ -1,5 +1,5 @@
 import { IssueAnalysis } from '@/types/analysis';
-import { generateGeminiText } from './provider';
+import { generateAIText } from './provider';
 
 export interface AIChatResult {
   content: string;
@@ -28,7 +28,7 @@ export async function processAIChatFollowUp(analysis: IssueAnalysis, userQuestio
       parts: [{ text: message.content.slice(0, 1200) }],
     }));
     if (history[0]?.role === 'model') history.shift();
-    const content = await generateGeminiText(
+    const content = await generateAIText(
       [...history, { role: 'user', parts: [{ text: userQuestion }] }],
       { temperature: 0.3 },
       context
@@ -36,7 +36,7 @@ export async function processAIChatFollowUp(analysis: IssueAnalysis, userQuestio
     return { content, aiMode: 'live' };
   } catch (error) {
     const warning = error instanceof Error ? error.message : 'Unknown provider error.';
-    console.warn('Live Gemini chat unavailable; returning limited analysis-based guidance:', warning);
+    console.warn('Live AI chat unavailable; returning limited analysis-based guidance:', warning);
     return {
       content: `Live AI is unavailable, so this is a limited response based only on the saved analysis. ${analysis.aiMode === 'fallback' ? 'The saved analysis is itself a limited fallback. ' : ''}For “${userQuestion}”, first verify the recommendation against the actual repository code and add a regression test.`,
       aiMode: 'fallback',

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { checkGeminiAvailability } from '@/services/ai/provider';
+import { checkAIAvailability, getActiveAIProviderInfo } from '@/services/ai/provider';
 import { getStorageStatus } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
@@ -7,7 +7,8 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const storage = await getStorageStatus();
   const isNeonConfigured = Boolean(process.env.DATABASE_URL && process.env.DATABASE_URL.includes('neon.tech'));
-  const geminiStatus = await checkGeminiAvailability();
+  const aiInfo = getActiveAIProviderInfo();
+  const aiReachability = await checkAIAvailability();
   const ready = storage.backend === 'local-file' ||
     (storage.database === 'connected' && storage.schema === 'ready');
 
@@ -27,13 +28,15 @@ export async function GET() {
         : 'Using PostgreSQL.',
     },
     ai: {
-      provider: 'Google Gemini',
-      model: 'gemini-3.8-flash',
-      reachability: geminiStatus,
+      provider: aiInfo.provider,
+      model: aiInfo.model,
+      reachability: aiReachability,
     },
     environment: {
       nodeEnv: process.env.NODE_ENV,
+      aiKeyConfigured: aiInfo.configured,
       geminiKeyConfigured: Boolean(process.env.GEMINI_API_KEY),
+      openRouterKeyConfigured: Boolean(process.env.OPENROUTER_API_KEY || process.env.NVIDIA_API_KEY),
       githubTokenConfigured: Boolean(process.env.GITHUB_TOKEN),
     },
   }, { status: ready ? 200 : 503 });

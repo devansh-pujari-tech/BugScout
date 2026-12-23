@@ -5,8 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { 
   Sparkles, Github, Mail, Lock, User, ArrowRight, ShieldCheck, 
-  CheckCircle2, AlertCircle, Eye, EyeOff, KeyRound, LogOut, 
-  Zap, Code2, Cpu, Check
+  CheckCircle2, AlertCircle, Eye, EyeOff, LogOut
 } from 'lucide-react';
 import { Button } from '@/components/common/Button';
 import {
@@ -18,30 +17,6 @@ import {
 } from '@/services/auth';
 import { getSafeRedirectPath } from '@/lib/session';
 
-const DEMO_PRESETS = [
-  {
-    role: 'Lead Engineer',
-    email: 'dev@issuelens.ai',
-    password: 'password123',
-    icon: Code2,
-    badge: 'Full Access',
-  },
-  {
-    role: 'DevOps / Admin',
-    email: 'admin@issuelens.ai',
-    password: 'adminsecret123',
-    icon: Cpu,
-    badge: 'Admin Specs',
-  },
-  {
-    role: 'Contributor',
-    email: 'contributor@issuelens.ai',
-    password: 'devpass456',
-    icon: Zap,
-    badge: 'Developer',
-  },
-];
-
 export default function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -49,8 +24,8 @@ export default function LoginPage() {
 
   // Form states
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('dev@issuelens.ai');
-  const [password, setPassword] = useState('password123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
 
@@ -94,14 +69,6 @@ export default function LoginPage() {
     if (typeof window === 'undefined') return '/dashboard';
     const params = new URLSearchParams(window.location.search);
     return getSafeRedirectPath(params.get('redirect'), '/dashboard');
-  };
-
-  const handleApplyPreset = (preset: typeof DEMO_PRESETS[0]) => {
-    setEmail(preset.email);
-    setPassword(preset.password);
-    setError(null);
-    setSuccessMsg(`Loaded preset for ${preset.role}`);
-    setTimeout(() => setSuccessMsg(null), 2500);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -329,37 +296,6 @@ export default function LoginPage() {
             </div>
           </div>
         )}
-
-        {/* Quick Demo Credentials Presets Bar */}
-        <div className="bg-card/60 border border-border rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between text-[10px] font-mono text-text-muted uppercase tracking-wider">
-            <span className="flex items-center gap-1">
-              <KeyRound className="w-3 h-3 text-accent-lime" /> Demo Credentials Presets
-            </span>
-            <span>Click to autofill</span>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {DEMO_PRESETS.map((preset) => {
-              const IconComp = preset.icon;
-              return (
-                <button
-                  key={preset.role}
-                  type="button"
-                  onClick={() => handleApplyPreset(preset)}
-                  className="flex flex-col items-center justify-center p-2 rounded-lg bg-background-secondary border border-border hover:border-accent-lime/50 hover:bg-accent-lime/5 transition-all text-center group"
-                >
-                  <IconComp className="w-3.5 h-3.5 text-text-muted group-hover:text-accent-lime mb-1" />
-                  <span className="text-[10px] font-mono font-medium text-text-primary truncate w-full">
-                    {preset.role.split(' ')[0]}
-                  </span>
-                  <span className="text-[9px] font-mono text-text-muted group-hover:text-accent-lime">
-                    {preset.badge}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {/* Auth Mode Switcher Tabs */}
         <div className="bg-background-secondary border border-border p-1 rounded-xl flex">
